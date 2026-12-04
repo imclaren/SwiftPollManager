@@ -88,9 +88,8 @@ commands. They need Go 1.24 or later.
     cd SwiftPollManager/gobinary
     GOOS=darwin GOARCH=amd64 go build -o gobinary-darwin-amd64 && GOOS=darwin GOARCH=arm64 go build -o gobinary-darwin-arm64
 
-The repository also holds copies of both binaries, built in March 2024
-from an earlier version of `gobinary.go`, which the commands above
-replace. Drag `gobinary-darwin-amd64` and `gobinary-darwin-arm64` into the
+The repository also holds copies of both binaries, built on 5 December 2026
+from the current `gobinary.go`, which the commands above replace. Drag `gobinary-darwin-amd64` and `gobinary-darwin-arm64` into the
 Xcode project, so that they are copied into the app bundle.
 
 ## Usage

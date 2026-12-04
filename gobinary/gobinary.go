@@ -240,13 +240,12 @@ func (s *Store) wsHandleInput(ctx context.Context, wsRequest Request, w http.Res
 			default:
 			}
 
+			// Read the items under the lock, because other requests change them.
+			s.RLock()
 			m = []Status{}
 			for _, wd := range s.m {
-				wd = wd
-
 				isClone := false
 				for _, v := range inStatus {
-					v = v
 					switch {
 					case v.ID != wd.ID:
 					case v.Status != wd.Status:
@@ -259,6 +258,7 @@ func (s *Store) wsHandleInput(ctx context.Context, wsRequest Request, w http.Res
 				}
 				m = append(m, wd)
 			}
+			s.RUnlock()
 
 			// Wait for status change if there is no updates to inStatus
 			if len(inStatus) != 0 && len(m) == 0 {
@@ -356,8 +356,6 @@ func (s *Store) randomiseAllItems() {
 	defer s.Unlock()
 
 	for _, sg := range s.m {
-		sg = sg
-
 		newProgress := rand.Float64()
 		sg.Progress = newProgress
 		sg.Status = fmt.Sprintf("%.2f %%", newProgress*100)

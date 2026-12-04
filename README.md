@@ -332,23 +332,21 @@ Run the Swift tests with the following command.
 
     swift test
 
-The package has one test, which is empty, so the command checks only that
-the package and its dependencies build.
+The tests check that `authTimestampThrows` names a timestamp ahead of the
+clock `timestampInFutureError` and one behind it `timestampInPastError`.
+The rest of the package is not tested.
 
-Check that the example Go binary builds with the following commands.
+Check and test the example Go binary with the following commands. The test
+reads the items in a long poll while other requests change them, and the
+race detector checks that it holds the lock.
 
     cd gobinary
+    go vet .
+    go test -race .
     go build -o /dev/null .
-
-`go vet` is not part of the checks, because it reports three
-self-assignments in `gobinary.go`.
 
 ## Limitations
 
-- **The example binary can stop with a fatal error.** Its handler for
-  `ping` reads the map of items without the lock, while a timer changes the
-  map every 1.25 seconds. Go may then stop the binary with "concurrent map
-  read and map write", and the app restarts it.
 - **The buttons are disabled for most of the time.** The example's polling
   request sets `isWaiting` for as long as the binary holds it, and
   `publish` ignores a request while `isWaiting` is set. As the binary
@@ -361,9 +359,10 @@ self-assignments in `gobinary.go`.
 - **Late responses are dropped without an error.** `authTimestamp` refuses
   a response whose timestamp is more than 50 milliseconds from the app's
   clock, or not later than that of the last one accepted. The example
-  ignores it. The Go binary applies the same rule to requests. In both, the
-  errors for a timestamp ahead of the clock and behind the clock are named
-  the wrong way round.
+  ignores it. The Go binary applies the same rule to requests. The Go
+  binary names its errors the wrong way round (a timestamp ahead of the
+  clock gives "timestamp in the past error") until it is built with a
+  version of keyexchange later than v0.1.0.
 - **The ping timeout follows the binary's output, not its responses.**
   `pong` is called for each chunk of the binary's standard output. The
   timer is scheduled on the run loop of the thread that calls

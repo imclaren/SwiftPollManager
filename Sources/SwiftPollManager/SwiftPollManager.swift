@@ -103,13 +103,13 @@ public class PollManager: ObservableObject {
             throw PollManagerError.timestampExpired
         }
         
-        // Allow up to 50 milliseconds of jitter
+        // Allow up to 50 milliseconds of jitter.  A negative delta means that the timestamp is ahead of the local clock.
         let delta = KeyExchangeCurrentTimestamp()-t
         if delta < -50 {
-            throw PollManagerError.timestampInPastError
+            throw PollManagerError.timestampInFutureError
         }
         if delta > 50 {
-            throw PollManagerError.timestampInFutureError
+            throw PollManagerError.timestampInPastError
         }
         self.timestamp = t
     }

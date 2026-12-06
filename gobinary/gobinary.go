@@ -54,6 +54,26 @@ type Store struct {
 	// request accepted, because requests are handled concurrently.
 	timestampMu             sync.Mutex
 	additionalDataTimestamp int64
+
+	// sentMu guards sentTimestamp, the timestamp of the last message sent.
+	// The app refuses a message whose timestamp is not later than that of
+	// the last one, so two messages sent in the same millisecond must still
+	// carry different timestamps.
+	sentMu        sync.Mutex
+	sentTimestamp int64
+}
+
+// nextTimestamp returns the current time in milliseconds, or one
+// millisecond after the last timestamp sent if the clock has not passed it.
+func (s *Store) nextTimestamp() []byte {
+	s.sentMu.Lock()
+	defer s.sentMu.Unlock()
+	t := CurrentTimestamp()
+	if t <= s.sentTimestamp {
+		t = s.sentTimestamp + 1
+	}
+	s.sentTimestamp = t
+	return []byte(strconv.FormatInt(t, 10))
 }
 
 func main() {
@@ -87,7 +107,9 @@ func main() {
 	// Exit when process with pid exits
 	appexit.PID(ctx, cancel, killPID)
 
-	s, err := NewStore(credentials, CurrentTimestamp())
+	// The app may send its first request in the millisecond in which the
+	// binary starts, so only requests from earlier milliseconds are refused.
+	s, err := NewStore(credentials, CurrentTimestamp()-1)
 	if err != nil {
 		fmt.Println("Exiting.", err)
 		os.Exit(1)
@@ -248,7 +270,7 @@ func (s *Store) encodeResponse(v any) ([]byte, error) {
 	if s.cipher == nil {
 		return b, nil
 	}
-	message, err := s.cipher.Seal(b, CurrentTimestampBytes())
+	message, err := s.cipher.Seal(b, s.nextTimestamp())
 	if err != nil {
 		return nil, err
 	}

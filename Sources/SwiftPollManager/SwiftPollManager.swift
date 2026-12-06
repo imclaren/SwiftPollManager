@@ -158,10 +158,22 @@ public class PollManager: ObservableObject {
         return try encoder.encode(credentials) + Data("\n".utf8)
     }
 
-    /// Get the current time since 1970 in milliseconds.
+    /// The timestamp of the last message sent, in milliseconds since 1970.
+    private var sentTimestamp: Int64 = 0
+    private let sentTimestampLock = NSLock()
+
+    /// Get the timestamp for the next message sent: the current time since 1970 in milliseconds, or one millisecond after that of the last message sent if the clock has not passed it.
+    /// The binary refuses a message whose timestamp is not later than that of the last one, so two messages sent in the same millisecond must still carry different timestamps.
     /// - Returns: Data timestamp (utf8 encoded).
     public func currentTimestampData() -> Data {
-        return PollCurrentTimestampData()
+        sentTimestampLock.lock()
+        defer { sentTimestampLock.unlock() }
+        var t = PollCurrentTimestamp()
+        if t <= sentTimestamp {
+            t = sentTimestamp + 1
+        }
+        sentTimestamp = t
+        return Data(String(t).utf8)
     }
 
     #if os(macOS)

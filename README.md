@@ -10,17 +10,21 @@ binary is run with
 [imclaren/SwiftProcessManager](https://github.com/imclaren/SwiftProcessManager).
 An example Go program is in `gobinary`.
 
+> **Designed for macOS 12, for older Intel Macs that cannot be upgraded
+> past it.** Apple ended macOS updates for many Intel Macs at macOS 12. The
+> package and its example binaries run there. The binaries are built with
+> Go 1.26, the last Go that runs on macOS 12, for Intel and for Apple
+> silicon. The messages are protected with post-quantum strength without
+> any algorithm that macOS 12 lacks. The app passes a random 256-bit key
+> to the binary over its standard input, so there is no public-key
+> exchange, which a quantum computer could break, and AES-256-GCM keeps
+> about 128 bits of security against one.
+>
 > **For new apps, use [vero](https://github.com/imclaren/vero) instead.**
 > vero's native front end talks to its Go worker over a pipe, so the
-> messages never leave the two processes and need no encryption.
->
-> This package is maintained as an example of how a SwiftUI app and a Go
-> program can encrypt their messages post-quantum on macOS 12, for older
-> Macs that cannot update further. The key is a random 256-bit symmetric
-> key that the app passes over the binary's standard input. There is no
-> public-key exchange, which a quantum computer could break. AES-256-GCM is
-> not weakened by quantum computers in a way that matters, because
-> Grover's algorithm leaves about 128 bits of security.
+> messages never leave the two processes and need no encryption. This
+> package is maintained as an example of post-quantum encryption between a
+> SwiftUI app and a Go program on macOS 12.
 
 ## Purpose
 

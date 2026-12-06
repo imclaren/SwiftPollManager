@@ -11,8 +11,6 @@ github.com/imclaren/appexit v0.1.3 h1:p0Ma2TDCeqV6eL68AvY9wRNt71Vs96nOJ7x51TYNRM
 github.com/imclaren/appexit v0.1.3/go.mod h1:n2+r7p2ozYxYQw+1nGaPBrFWqIMb+PAyL9psj3zunQI=
 github.com/imclaren/fileinfo v0.1.8 h1:WEUDwnzAb5b0wfx+xOl92/RwdgfSxtNfRe+Tqpezh1o=
 github.com/imclaren/fileinfo v0.1.8/go.mod h1:g8UMPTLoN5xerVBmk6k5pcMkl50iKsQshx/Zh8NiV0o=
-github.com/imclaren/keyexchange v0.2.0 h1:SIS53JK+qLf6etGk1d7x/ARKta4wagTfbvVCJjWyKpU=
-github.com/imclaren/keyexchange v0.2.0/go.mod h1:TyCDtXI+QIsse1p4HgkEWWGHvQf+eCYSgvsFzq6bwl0=
 github.com/lufia/plan9stats v0.0.0-20211012122336-39d0f177ccd0 h1:6E+4a0GO5zZEnZ81pIr0yLvtUWk2if982qA3F3QD6H4=
 github.com/lufia/plan9stats v0.0.0-20211012122336-39d0f177ccd0/go.mod h1:zJYVVT2jmtg6P3p1VtQj7WsuWi/y4VnjVBn7F8KPB3I=
 github.com/pmezard/go-difflib v1.0.0 h1:4DBwDE0NGyQoBHbLQYPwSUPoCMWR5BEzIk/f1lZbAQM=
@@ -33,8 +31,6 @@ github.com/tklauser/numcpus v0.6.1 h1:ng9scYS7az0Bk4OZLvrNXNSAO2Pxr1XXRAPyjhIx+F
 github.com/tklauser/numcpus v0.6.1/go.mod h1:1XfjsgE2zo8GVw7POkMbHENHzVg3GzmoZ9fESEdAacY=
 github.com/yusufpapurcu/wmi v1.2.4 h1:zFUKzehAFReQwLys1b/iSMl+JQGSCSjtVqQn9bBrPo0=
 github.com/yusufpapurcu/wmi v1.2.4/go.mod h1:SBZ9tNy3G9/m5Oi98Zks0QjeHVDvuK0qfxQmPyzfmi0=
-golang.org/x/crypto v0.47.0 h1:V6e3FRj+n4dbpw86FJ8Fv7XVOql7TEwpHapKoMJ/GO8=
-golang.org/x/crypto v0.47.0/go.mod h1:ff3Y9VzzKbwSSEzWqJsJVBnWmRwRSHt/6Op5n9bQc4A=
 golang.org/x/sys v0.0.0-20190916202348-b4ddaad3f8a3/go.mod h1:h1NjWce9XRLGQEsW7wpKNCjG9DtNlClVuFLEZdDNbEs=
 golang.org/x/sys v0.0.0-20201204225414-ed752295db88/go.mod h1:h1NjWce9XRLGQEsW7wpKNCjG9DtNlClVuFLEZdDNbEs=
 golang.org/x/sys v0.8.0/go.mod h1:oPkhp1MJrh7nUepCBck5+mAzfO9JrbApNNgaTdGDITg=

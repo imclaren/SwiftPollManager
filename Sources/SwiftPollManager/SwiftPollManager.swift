@@ -6,9 +6,9 @@
 //
 
 import Foundation
-import SwiftUI
+import CryptoKit
+import Combine
 import SwiftProcessManager
-import SwiftKeyExchange
 
 /// PollManagerError error.
 public enum PollManagerError: Error {
@@ -19,92 +19,205 @@ public enum PollManagerError: Error {
     case timestampExpired
     case timestampInPastError
     case timestampInFutureError
+
+    /// The additional data of a message was refused by the auth function.
+    case invalidAdditionalData
+    /// The nonce of a message is not 12 bytes long, or its ciphertext is shorter than the tag.
+    case invalidMessage
+    /// The PollManager was made without encryption, so it has no key.
+    case encryptionDisabled
 }
 
-///  Function to create a new KeyExchangeStore.  Alternatively, create a similar function using a custom KeyExchangeStore().
-public var KeyExchange_Curve25519_SHA256_HKDF_AESGCM = { return try! KeyExchange_Curve25519_SHA256_HKDF_AESGCM_Store("") }
-public var KeyExchange_Curve25519_SHA384_HKDF_AESGCM = { return try! KeyExchange_Curve25519_SHA384_HKDF_AESGCM_Store("") }
-public var KeyExchange_Curve25519_SHA512_HKDF_AESGCM = { return try! KeyExchange_Curve25519_SHA512_HKDF_AESGCM_Store("") }
+/// The secrets that the app writes to the binary's standard input as one line of JSON.
+///
+/// The key is a 256-bit AES key and the token is the bearer token, both in base64.
+/// The key is left out when the messages are not encrypted.
+public struct BinaryCredentials: Codable, Equatable {
+    public let key: String?
+    public let token: String
 
-/// PollManager is an ObservableObject used for long polling
+    public init(key: String?, token: String) {
+        self.key = key
+        self.token = token
+    }
+}
+
+/// A message encrypted with AES-256-GCM, as it is sent in JSON.
+///
+/// JSONEncoder writes each field in base64. The ciphertext is followed by the 16-byte tag.
+/// The additional data is authenticated but not encrypted. It holds the time of sending.
+public struct EncryptedMessage: Codable, Equatable {
+    public let nonce: Data
+    public let ciphertext: Data
+    public let additionalData: Data
+
+    public init(nonce: Data, ciphertext: Data, additionalData: Data) {
+        self.nonce = nonce
+        self.ciphertext = ciphertext
+        self.additionalData = additionalData
+    }
+
+    /// Encrypt plaintext with AES-256-GCM.
+    /// - Parameters:
+    ///   - plaintext: The data to encrypt.
+    ///   - key: The 256-bit key.
+    ///   - nonce: The 12-byte nonce. A random nonce is made unless one is given. A nonce must never be used twice with the same key.
+    ///   - additionalData: Data that is authenticated with the message but not encrypted.
+    /// - Returns: The encrypted message.
+    public static func seal(
+        _ plaintext: Data,
+        using key: SymmetricKey,
+        nonce: AES.GCM.Nonce = AES.GCM.Nonce(),
+        additionalData: Data
+    ) throws -> EncryptedMessage {
+        let box = try AES.GCM.seal(plaintext, using: key, nonce: nonce, authenticating: additionalData)
+        return EncryptedMessage(
+            nonce: Data(box.nonce),
+            ciphertext: box.ciphertext + box.tag,
+            additionalData: additionalData
+        )
+    }
+
+    /// Decrypt the message.
+    /// - Parameter key: The 256-bit key.
+    /// - Throws: An error if the message, its nonce or its additional data has been changed, or if it was encrypted with another key.
+    /// - Returns: The plaintext.
+    public func open(using key: SymmetricKey) throws -> Data {
+        let tagSize = 16
+        guard nonce.count == 12, ciphertext.count >= tagSize else {
+            throw PollManagerError.invalidMessage
+        }
+        let box = try AES.GCM.SealedBox(
+            nonce: AES.GCM.Nonce(data: nonce),
+            ciphertext: ciphertext.prefix(ciphertext.count - tagSize),
+            tag: ciphertext.suffix(tagSize)
+        )
+        return try AES.GCM.open(box, using: key, authenticating: additionalData)
+    }
+}
+
+/// Return 32 random bytes from the system's secure random number generator, in base64.
+public func RandomBearerToken() -> String {
+    var generator = SystemRandomNumberGenerator()
+    let bytes = (0..<32).map { _ in UInt8.random(in: .min ... .max, using: &generator) }
+    return Data(bytes).base64EncodedString()
+}
+
+/// Get the current time since 1970 in milliseconds.
+public func PollCurrentTimestamp() -> Int64 {
+    return Int64((Date().timeIntervalSince1970 * 1000.0).rounded())
+}
+
+/// Get the current time since 1970 in milliseconds, as decimal text in UTF-8.
+public func PollCurrentTimestampData() -> Data {
+    return Data(String(PollCurrentTimestamp()).utf8)
+}
+
+/// PollManager runs a binary and exchanges messages with it by HTTP long polling on 127.0.0.1.
+///
+/// It makes a random 256-bit key and a random bearer token, and writes them to the binary's standard input each time the binary starts.
+/// Messages in both directions are encrypted with AES-256-GCM and carry the time of sending as their additional data.
 public class PollManager: ObservableObject {
-    
-    // Bearer token.  Defaults to self.kes.LocalPublicKey() unless we manually change it
-    public var bearerToken: String = ""
+
+    /// The bearer token. It is 32 random bytes in base64, and it reaches the binary through its standard input.
+    public let bearerToken: String
+
+    /// The 256-bit key that encrypts the messages. It is nil when the PollManager was made without encryption.
+    public let key: SymmetricKey?
 
     // ProcessManager
     public var processManager = ProcessManager()
     public var timer: Timer?
     public var pingCount: Int = 0
-    
-    // KeyExchangeStore
-    public var keyExchangeStoreFunction: () -> KeyExchangeStore
-    public var kes: KeyExchangeStore = KeyExchangeStore()
-    public var timestamp = KeyExchangeCurrentTimestamp() // Int64 current time since 1970 in milliseconds.
-   
+
+    /// The timestamp of the last message accepted, in milliseconds since 1970.
+    public var timestamp = PollCurrentTimestamp()
+
+    /// Make a PollManager with a new random key and bearer token.
+    /// - Parameter encrypted: If false, no key is made, the binary is told to send and receive plain JSON, and the bearer token is the only check on a request.
+    public init(encrypted: Bool = true) {
+        self.key = encrypted ? SymmetricKey(size: .bits256) : nil
+        self.bearerToken = RandomBearerToken()
+    }
+
     /// Set ping count to 0
     public func pong() {
         self.pingCount = 0
     }
-    
+
+    /// The credentials that are written to the binary's standard input.
+    public var credentials: BinaryCredentials {
+        let keyString = key.map { $0.withUnsafeBytes { Data($0).base64EncodedString() } }
+        return BinaryCredentials(key: keyString, token: bearerToken)
+    }
+
+    /// The line of JSON, ending in a newline, that is written to the binary's standard input.
+    public func credentialsLine() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try encoder.encode(credentials) + Data("\n".utf8)
+    }
+
     /// Get the current time since 1970 in milliseconds.
     /// - Returns: Data timestamp (utf8 encoded).
-    public func keyExchangeCurrentTimestampData() -> Data {
-        return KeyExchangeCurrentTimestampData()
+    public func currentTimestampData() -> Data {
+        return PollCurrentTimestampData()
     }
-    
+
     #if os(macOS)
-    
+
     /// Get a random open port in the range (e.g. RandomOpenPort(8001..<9000))
     public func randomOpenPort(_ range: Range<Int>) -> Int {
         return RandomOpenPort(range)
     }
-    
+
     /// Terminate the running executable if another copy of the executable is already running.
     public func exitAppIfAlreadyOpen() {
         ExitAppIfAlreadyOpen()
     }
-    
+
     #endif
-    
+
     /// Return the macOS system architecture.
     /// - Returns: The system architecture as a string (e.g. "arm64").
     public func systemArchitecture() -> String {
         return SystemArchitecture()
     }
-    
+
     /// Converts an Encodeable object to a string
     /// - Parameter value: Object to encode.
     /// - Returns: encoded string.
     public func objectAsString<T>(_ value: T) throws -> String where T : Encodable {
         return String(data: try JSONEncoder().encode(value), encoding: .utf8)!
     }
-    
-    /// Authenticate using an additionalData String timestamp (tracking the current time as an Int64 since 1970 in milliseconds).
-    /// - Parameter additionalData: The additionalData string
+
+    /// Authenticate using additional data that holds a timestamp, the current time since 1970 in milliseconds as decimal text.
+    /// - Parameter additionalData: The additional data of a message.
     /// - Returns: Authentication success or failure Bool.
-    public func authTimestamp(_ additionalData: String) -> Bool {
+    public func authTimestamp(_ additionalData: Data) -> Bool {
         do {
             try authTimestampThrows(additionalData)
             return true
         } catch {
             print("authTimestamp error:", error)
             return false
-        } 
+        }
     }
 
-    public func authTimestampThrows(_ additionalData: String) throws {
-    
+    /// Accept a timestamp that is later than that of the last message accepted and within 50 milliseconds of the clock, or throw the reason for its refusal.
+    /// - Parameter additionalData: The additional data of a message.
+    public func authTimestampThrows(_ additionalData: Data) throws {
+
         // Only process new messages
-        guard let t = KeyExchangeTimestamp(additionalData) else {
+        guard let s = String(data: additionalData, encoding: .utf8), let t = Int64(s) else {
             throw PollManagerError.timestampInvalidFormat
         }
         if t <= self.timestamp {
             throw PollManagerError.timestampExpired
         }
-        
+
         // Allow up to 50 milliseconds of jitter.  A negative delta means that the timestamp is ahead of the local clock.
-        let delta = KeyExchangeCurrentTimestamp()-t
+        let delta = PollCurrentTimestamp()-t
         if delta < -50 {
             throw PollManagerError.timestampInFutureError
         }
@@ -113,30 +226,42 @@ public class PollManager: ObservableObject {
         }
         self.timestamp = t
     }
-    
-    /// Decrypt data and decode JSON
+
+    /// Encode a value as JSON and encrypt it, with the current time as the additional data.
+    /// - Parameter value: The value to encode.
+    /// - Returns: The encrypted message, which publishLocal sends as JSON.
+    public func encodeJSONAndEncrypt<T: Encodable>(_ value: T) throws -> EncryptedMessage {
+        guard let key = key else {
+            throw PollManagerError.encryptionDisabled
+        }
+        return try EncryptedMessage.seal(
+            JSONEncoder().encode(value),
+            using: key,
+            additionalData: currentTimestampData()
+        )
+    }
+
+    /// Decrypt an encrypted message in JSON and decode the JSON that it holds.
     ///
     /// - Parameters:
-    ///   - data: The URLSessionWebSocketTask.Message.
-    ///   - kes: The KeyExchangeStore used to decrypt the data.
-    ///   - auth: Function that validates whether the KeyExchangeStore additionalData is valid.
-    /// - Throws: KeyExchangeError.invalidFormat
+    ///   - data: The body of a response, which is an EncryptedMessage in JSON.
+    ///   - auth: Function that validates the additional data of the message, such as authTimestamp.
     /// - Returns: The decoded JSON.
     public func decryptAndDecodeJSON<T: Decodable>(
         data: Data,
-        kes: KeyExchangeStore,
-        auth: @escaping (String) throws -> Bool = { _ in return true }
+        auth: (Data) throws -> Bool = { _ in return true }
     ) throws -> T {
-        try _ = kes.ExternalPublicKey() // throws if no key
-        let aeadStore = try JSONDecoder().decode(KeyExchangeAEADStore.self, from: data)
-        let decryptedData = try kes.decryptAEADStore(aeadStore)
-        let message = try JSONDecoder().decode(T.self, from: decryptedData)
-        if try !auth(aeadStore.additionalData) {
-            throw KeyExchangeError.invalidAdditionalData
+        guard let key = key else {
+            throw PollManagerError.encryptionDisabled
         }
-        return message
+        let message = try JSONDecoder().decode(EncryptedMessage.self, from: data)
+        let plaintext = try message.open(using: key)
+        if try !auth(message.additionalData) {
+            throw PollManagerError.invalidAdditionalData
+        }
+        return try JSONDecoder().decode(T.self, from: plaintext)
     }
-    
+
     /// Publishes an Encodeable object to the localhost (i.e. http://127.0.0.1)
     /// - Parameters:
     ///   - value: Encodeable object to publish.
@@ -159,8 +284,8 @@ public class PollManager: ObservableObject {
             bearerToken: bearerToken
         )
     }
-    
-    /// Publishes an Encodeable object to tthe provided URL.
+
+    /// Publishes an Encodeable object to the provided URL.
     /// - Parameters:
     ///   - value: Encodeable object to publish.
     ///   - url: The URL.
@@ -173,22 +298,21 @@ public class PollManager: ObservableObject {
         if bearerToken != "" {
             request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
         }
-        
+
         request.httpMethod = "POST"
-        request.httpBody = try! JSONEncoder().encode(value)
+        request.httpBody = try JSONEncoder().encode(value)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let (data, response) = try await URLSession.shared.data(for: request)
-        if (response as! HTTPURLResponse).statusCode != 200 {
+        guard let httpResponse = response as? HTTPURLResponse, httpResponse.statusCode == 200 else {
             throw PollManagerError.publishFailure
         }
         return data
     }
 
-    /// Start a the binary and optionally watch for public key Strings in the Privacy-Enhanced Mail (PEM) format
+    /// Start the binary, and write the key and the bearer token to its standard input each time it starts.
     /// - Parameters:
     ///   - binURL: URL of the binary to run
     ///   - withRetry: If true, restarts the binary if it exits.
-    ///   - withPEMWatcher: Watch binary output for a public key String in the Privacy-Enhanced Mail (PEM) format, and update the KeyExchangeStore external public key using this PEM.
     ///   - pingTimeLimit: Time before the function calls pingTimeLimit - messages received will act as a pong() as will calling self.pong().
     ///   - pingTimeout: Triggers when pingTimeLimit is reached without any pongs.  Never triggered if pingTimeLimit <= 0.
     ///   - standardOutput: Send the binary standard output to the provided function.
@@ -196,13 +320,12 @@ public class PollManager: ObservableObject {
     public func subscribeWithBinary(
         binURL: URL,
         withRetry: Bool = false,
-        withPEMWatcher: Bool = false,
         pingTimeLimit: TimeInterval = 0,
         pingTimeout: @escaping () -> Void = {},
         standardOutput: @escaping (String) -> Void  = { _ in },
         taskExitNotification: @escaping (Error?) -> Void  = { _ in }
     ) async {
-        
+
         // Ping with timeout.
         if pingTimeLimit > 0 {
             self.timer = Timer.scheduledTimer(
@@ -217,36 +340,21 @@ public class PollManager: ObservableObject {
             }
         }
 
-        // Run the binary and connect to the websocket server.
+        // The credentials are a small struct of strings, so encoding them cannot fail.
+        let line = try! self.credentialsLine()
+
+        // Run the binary, and give it the key and the bearer token on its standard input.
         await self.processManager.RunProces(
             binURL: binURL,
             withRetry: withRetry,
+            standardInput: line,
             standardOutput: { result in
                 standardOutput(result)
                 DispatchQueue.main.async {
                     self.pong()
                 }
-                if withPEMWatcher {
-                    guard let publicKey = PEMSearchString(result) else {
-                        return
-                    }
-                    do {
-                        try self.kes.setExternalPublicKey(publicKey)
-                    } catch {
-                        print("pem search parse error - reset:", error)
-                        self.processManager.terminateCurrentTask()
-                    }
-                }
             },
             taskExitNotification: taskExitNotification
         )
-    }
-    
-    public init(_ keyExchangeStoreFunction: @escaping () -> KeyExchangeStore = KeyExchange_Curve25519_SHA256_HKDF_AESGCM) {
-        
-        // Initiate keyExchangeStore
-        self.keyExchangeStoreFunction = keyExchangeStoreFunction
-        self.kes = self.keyExchangeStoreFunction()
-        self.bearerToken = self.kes.LocalPublicKey()
     }
 }

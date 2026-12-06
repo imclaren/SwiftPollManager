@@ -6,7 +6,7 @@ import PackageDescription
 let package = Package(
     name: "SwiftPollManager",
     platforms: [
-        .macOS(.v10_15),
+        .macOS(.v12),
         .iOS(.v13)
     //    .tvOS(.v12),
     //    .watchOS(.v5)
@@ -18,15 +18,14 @@ let package = Package(
             targets: ["SwiftPollManager"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/imclaren/SwiftProcessManager", branch: "main"),
-        .package(url: "https://github.com/imclaren/SwiftKeyExchange", branch: "main")
+        .package(url: "https://github.com/imclaren/SwiftProcessManager", branch: "main")
     ],
     targets: [
         // Targets are the basic building blocks of a package, defining a module or a test suite.
         // Targets can depend on other targets in this package and products from dependencies.
         .target(
             name: "SwiftPollManager",
-            dependencies: ["SwiftProcessManager", "SwiftKeyExchange"]),
+            dependencies: ["SwiftProcessManager"]),
         .testTarget(
             name: "SwiftPollManagerTests",
             dependencies: ["SwiftPollManager"]),

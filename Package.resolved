@@ -1,15 +1,6 @@
 {
-  "originHash" : "c168a4a227ef474c8d329dcd134d74e6e7432902704b9a2e7203e48e991ccbb9",
+  "originHash" : "9d8c44774f108cd3d1eb7f5fad5d5c8fa7488a646e625b183c9b36c46aa5c86b",
   "pins" : [
-    {
-      "identity" : "swiftkeyexchange",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/imclaren/SwiftKeyExchange",
-      "state" : {
-        "branch" : "main",
-        "revision" : "55a06c0b47c12b40412e722fffe83e120525569b"
-      }
-    },
     {
       "identity" : "swiftprocessmanager",
       "kind" : "remoteSourceControl",

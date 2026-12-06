@@ -1,13 +1,10 @@
 module github.com/imclaren/SwiftPollManager/gobinary
 
-go 1.24.0
-
-toolchain go1.24.2
+go 1.26.0
 
 require (
 	github.com/gorilla/mux v1.8.1
 	github.com/imclaren/appexit v0.1.3
-	github.com/imclaren/keyexchange v0.2.0
 )
 
 require (
@@ -20,6 +17,5 @@ require (
 	github.com/tklauser/go-sysconf v0.3.12 // indirect
 	github.com/tklauser/numcpus v0.6.1 // indirect
 	github.com/yusufpapurcu/wmi v1.2.4 // indirect
-	golang.org/x/crypto v0.47.0 // indirect
 	golang.org/x/sys v0.40.0 // indirect
 )

@@ -1,3 +1,8 @@
+// Command gobinary is an example of a Go program that a SwiftUI app runs
+// with SwiftPollManager. The app writes a key and a bearer token to the
+// program's standard input, and the two then exchange messages by HTTP long
+// polling on 127.0.0.1. With a key, every message is encrypted with
+// AES-256-GCM. The format of the messages is described in the README.
 package main
 
 import (
@@ -5,18 +10,15 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"io"
 	"math/rand"
 	"net"
 	"net/http"
 	"os"
 	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/imclaren/appexit"
-	"github.com/imclaren/keyexchange"
 
 	"github.com/gorilla/mux"
 )
@@ -42,8 +44,15 @@ type Store struct {
 	updateCh chan bool
 	maxID    int64
 
-	authToken               string
-	keyexchangeStore        *keyexchange.Store
+	authToken string
+
+	// cipher encrypts and decrypts the messages. It is nil when the app
+	// gave no key, and the messages are then plain JSON.
+	cipher *Cipher
+
+	// timestampMu guards additionalDataTimestamp, the timestamp of the last
+	// request accepted, because requests are handled concurrently.
+	timestampMu             sync.Mutex
 	additionalDataTimestamp int64
 }
 
@@ -51,9 +60,9 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	// Flag variables
+	// Flag variables. The key and the bearer token are read from the
+	// standard input, because other users can read arguments with ps.
 	killPID := flag.Int("pid", 0, "source process identifier (pid)") // -pid=7423
-	authToken := flag.String("token", "", "authentication token")
 	port := flag.Int("port", 0, "port")
 
 	flag.Parse()
@@ -67,36 +76,24 @@ func main() {
 		fmt.Println("Exiting.  Please run script with process id to monitor (e.g. -pid=1234)")
 		os.Exit(0)
 	}
-	if authToken == nil || *authToken == "" {
-		fmt.Println("Exiting.  Please provide authentication token (e.g. -token=abc123)")
-		os.Exit(0)
+
+	// Read the key and the bearer token from the first line of the standard input.
+	credentials, err := ReadCredentials(os.Stdin)
+	if err != nil {
+		fmt.Println("Exiting.  The standard input does not hold the credentials:", err)
+		os.Exit(1)
 	}
 
 	// Exit when process with pid exits
-	if killPID != nil && *killPID != 0 {
-		fmt.Println("Exit when the process with the following pid exits:", *killPID)
-		appexit.PID(ctx, cancel, killPID)
+	appexit.PID(ctx, cancel, killPID)
+
+	s, err := NewStore(credentials, CurrentTimestamp())
+	if err != nil {
+		fmt.Println("Exiting.", err)
+		os.Exit(1)
 	}
 
-	// Create keyexchangeStore and print public key to stdOut as PEM
-	keyexchangeStore, err := keyexchange.New_Curve25519_SHA256_HKDF_AESGCM(
-		*authToken,
-	)
-	if err != nil {
-		panic(err)
-	}
-	pemString, err := keyexchangeStore.PublicKeyPEM()
-	if err != nil {
-		panic(err)
-	}
-	fmt.Println(pemString)
-
-	// Create store and randomise all items (every 1.25 seconds)
-	s := NewStore(
-		*authToken,
-		keyexchangeStore,
-		keyexchange.CurrentTimestamp(),
-	)
+	// Randomise all items every 1.25 seconds.
 	go func() {
 		ticker := time.NewTicker(1250 * time.Millisecond)
 		defer ticker.Stop()
@@ -110,108 +107,152 @@ func main() {
 		}
 	}()
 
-	// Create mux router
-	r := mux.NewRouter().StrictSlash(true)
-	r.HandleFunc("/request", func(w http.ResponseWriter, r *http.Request) {
-
-		// Local access only
-		ip, _, err := net.SplitHostPort(r.RemoteAddr)
-		if err != nil {
-			w.WriteHeader(http.StatusInternalServerError)
-			return
-		}
-		if ip != "127.0.0.1" {
-			fmt.Println("remote access forbidden:", ip)
-			w.WriteHeader(http.StatusForbidden)
-			return
-		}
-
-		// Auth
-		bearerToken := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if bearerToken != *authToken {
-			fmt.Printf("auth failure (bearerToken: %s, authToken: %s)\n", bearerToken, *authToken)
-			http.Error(w, "id error", http.StatusForbidden)
-			return
-		}
-
-		// Get wsRequest
-		var wsRequest Request
-		b, err := io.ReadAll(r.Body)
-		if err != nil {
-			fmt.Println(err.Error())
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-		// Note: replace the below function with the following if you are not using keyexchangeStore enncryption
-		// err = json.Unmarshal(b, &wsRequest)
-		err = s.keyexchangeStore.UnmarshalJSONAndDecryptFromJSONWithADCheck(
-			b,
-			&wsRequest,
-			func(additionalData []byte) (bool, error) {
-
-				// Only process new messages
-				ok, i, err := keyexchange.AuthTimestamp(additionalData, s.additionalDataTimestamp)
-				if err != nil {
-					fmt.Println(err.Error())
-					return false, err
-				}
-				if !ok {
-					fmt.Println("auth timestamp failure")
-					return false, nil
-				}
-				s.additionalDataTimestamp = i
-				return true, nil
-			},
-		)
-		if err != nil {
-			fmt.Println(err.Error())
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-
-		// Process wsRequest
-		err = s.wsHandleInput(r.Context(), wsRequest, w)
-		if err != nil {
-			fmt.Println(err.Error())
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-	})
-
 	// Create the first item
 	s.newItem()
 
-	// Create http server
+	// Listen before the ready message is printed, so that the app can send
+	// requests as soon as it reads that message.
+	listener, err := net.Listen("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(*port)))
+	if err != nil {
+		panic(err)
+	}
+	if s.cipher != nil {
+		fmt.Println("Listening on", listener.Addr(), "with encryption.")
+	} else {
+		fmt.Println("Listening on", listener.Addr(), "without encryption.")
+	}
+
 	httpServer := http.Server{
-		Handler: r,
-		Addr:    fmt.Sprintf("%s:%d", "localhost", *port),
-		//WriteTimeout: 15 * time.Second,
-		//ReadTimeout:  15 * time.Second,
+		Handler: s.Router(),
 	}
 	defer httpServer.Close()
 
-	// Start http server
-	err = httpServer.ListenAndServe()
-	if err != nil {
-		if !strings.Contains(err.Error(), "http: Server closed") {
-			panic(err)
-		}
+	err = httpServer.Serve(listener)
+	if err != nil && err != http.ErrServerClosed {
+		panic(err)
 	}
 }
 
-func NewStore(
-	authToken string,
-	keyexchangeStore *keyexchange.Store,
-	additionalDataTimestamp int64,
-) *Store {
-	return &Store{
+// NewStore makes a store that accepts requests with the bearer token of the
+// credentials. With a key, the requests and the responses are encrypted.
+// Requests with a timestamp at or before additionalDataTimestamp are refused.
+func NewStore(credentials Credentials, additionalDataTimestamp int64) (*Store, error) {
+	s := &Store{
 		m:                       make(map[int64]Status),
 		updateCh:                make(chan bool, 5),
 		maxID:                   0,
-		authToken:               authToken,
-		keyexchangeStore:        keyexchangeStore,
+		authToken:               credentials.Token,
 		additionalDataTimestamp: additionalDataTimestamp,
 	}
+	if len(credentials.Key) != 0 {
+		c, err := NewCipher(credentials.Key)
+		if err != nil {
+			return nil, err
+		}
+		s.cipher = c
+	}
+	return s, nil
+}
+
+// Router returns the HTTP handler of the store.
+func (s *Store) Router() http.Handler {
+	r := mux.NewRouter().StrictSlash(true)
+	r.HandleFunc("/request", s.handleRequest)
+	return r
+}
+
+func (s *Store) handleRequest(w http.ResponseWriter, r *http.Request) {
+
+	// Local access only
+	ip, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	if ip != "127.0.0.1" {
+		fmt.Println("remote access forbidden:", ip)
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+
+	// Auth. The token is not printed, because it is a secret.
+	if !BearerTokenMatches(r.Header.Get("Authorization"), s.authToken) {
+		fmt.Println("auth failure: the bearer token does not match")
+		http.Error(w, "id error", http.StatusForbidden)
+		return
+	}
+
+	b, err := readBody(r)
+	if err != nil {
+		fmt.Println(err.Error())
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	wsRequest, err := s.decodeRequest(b)
+	if err != nil {
+		fmt.Println(err.Error())
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	// Process wsRequest
+	err = s.wsHandleInput(r.Context(), wsRequest, w)
+	if err != nil {
+		fmt.Println(err.Error())
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+}
+
+// decodeRequest decodes the body of a request. With encryption, it opens the
+// message, and accepts it only if its timestamp is later than that of the
+// last request accepted and within 50 milliseconds of the clock.
+func (s *Store) decodeRequest(b []byte) (wsRequest Request, err error) {
+	if s.cipher == nil {
+		err = json.Unmarshal(b, &wsRequest)
+		return wsRequest, err
+	}
+
+	var message Message
+	err = json.Unmarshal(b, &message)
+	if err != nil {
+		return wsRequest, fmt.Errorf("the request is not an encrypted message: %w", err)
+	}
+	plaintext, err := s.cipher.Open(message)
+	if err != nil {
+		return wsRequest, err
+	}
+
+	// Only process new messages
+	s.timestampMu.Lock()
+	ts, err := AuthTimestamp(message.AdditionalData, s.additionalDataTimestamp)
+	if err == nil {
+		s.additionalDataTimestamp = ts
+	}
+	s.timestampMu.Unlock()
+	if err != nil {
+		return wsRequest, err
+	}
+
+	err = json.Unmarshal(plaintext, &wsRequest)
+	return wsRequest, err
+}
+
+// encodeResponse encodes v as JSON and, with encryption, encrypts it with
+// the current time as the additional data.
+func (s *Store) encodeResponse(v any) ([]byte, error) {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	if s.cipher == nil {
+		return b, nil
+	}
+	message, err := s.cipher.Seal(b, CurrentTimestampBytes())
+	if err != nil {
+		return nil, err
+	}
+	return json.Marshal(message)
 }
 
 func (s *Store) wsHandleInput(ctx context.Context, wsRequest Request, w http.ResponseWriter) (err error) {
@@ -222,8 +263,12 @@ func (s *Store) wsHandleInput(ctx context.Context, wsRequest Request, w http.Res
 	case "ping":
 
 		// Unmarshal inStatus
+		data, ok := wsRequest.Data.(string)
+		if !ok {
+			return fmt.Errorf("ping data is not a string: %v", wsRequest.Data)
+		}
 		var inStatus []Status
-		err = json.Unmarshal([]byte(wsRequest.Data.(string)), &inStatus)
+		err = json.Unmarshal([]byte(data), &inStatus)
 		if err != nil {
 			return err
 		}
@@ -273,18 +318,14 @@ func (s *Store) wsHandleInput(ctx context.Context, wsRequest Request, w http.Res
 			}
 		}
 
-		// Send local status
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusOK)
-		// Note: replace the below function with the following if you are not using keyexchangeStore enncryption
-		// b, err := json.Marshal(m)
-		b, err := s.keyexchangeStore.EncodeJSONAndEncryptToJSON(
-			m,
-			keyexchange.CurrentTimestampBytes(),
-		)
+		// Send local status. The timestamp is taken here, after the long
+		// poll, so that the app receives it within 50 milliseconds.
+		b, err := s.encodeResponse(m)
 		if err != nil {
 			return err
 		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
 		_, err = w.Write(b)
 		if err != nil {
 			return err

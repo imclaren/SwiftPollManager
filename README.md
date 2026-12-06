@@ -387,6 +387,7 @@ The Swift tests check the following:
   token and another key are refused, that the key and the token are not
   among the binary's arguments, and that the binary works without
   encryption. The end-to-end tests are skipped when the binary is missing.
+  On an Apple-silicon Mac with macOS 27, they passed in 30 runs of 30.
 
 Check and test the example Go binary with the following commands. The
 tests check the same fixed example as the Swift tests, the reading of the
@@ -447,6 +448,11 @@ status 0.
 - **The binaries need macOS 12 or later.** They are built with Go 1.26,
   which supports macOS 12. A binary built with a later version of Go does
   not run on macOS 12.
+- **The binaries depend on Go 1.26.** Go 1.26 is the last Go that supports
+  macOS 12. When Go 1.28 is released, Go 1.26 no longer receives security
+  fixes, and a binary for macOS 12 cannot be built with a later Go.
+- **Nothing has been run on macOS 12 itself.** The binaries were built for
+  macOS 12.0 and checked with `otool`, and the tests ran on macOS 27.
 - **The amd64 binary was not run.** It was built and checked with `otool`,
   but the Mac on which it was built has no Rosetta, so the end-to-end tests
   ran only the arm64 binary.
@@ -501,7 +507,13 @@ plaintext `{"Type":"ping","ID":"","Data":"[]"}`, is the following.
 
 Each side refuses a message whose timestamp is not later than that of the
 last message that it accepted, or differs by more than 50 milliseconds
-from its clock. Without a key, the bodies are the plaintext JSON.
+from its clock. So that this rule refuses only repeated messages, each side
+makes the timestamps of the messages that it sends strictly increasing: a
+message sent in the same millisecond as the one before it carries that
+message's timestamp plus one. The binary starts with the millisecond
+before the one in which it started as the last timestamp accepted, so that
+a request made as it starts is accepted and a request from before it
+started is refused. Without a key, the bodies are the plaintext JSON.
 
 Decrypted, a request is a JSON object with the keys `Type`, `ID` and
 `Data`. The binary handles the following types.

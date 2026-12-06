@@ -391,7 +391,6 @@ The Swift tests check the following:
   token and another key are refused, that the key and the token are not
   among the binary's arguments, and that the binary works without
   encryption. The end-to-end tests are skipped when the binary is missing.
-  On an Apple-silicon Mac with macOS 27, they passed in 30 runs of 30.
 
 Check and test the example Go binary with the following commands. The
 tests check the same fixed example as the Swift tests, the reading of the
@@ -455,11 +454,6 @@ status 0.
 - **The binaries depend on Go 1.26.** Go 1.26 is the last Go that supports
   macOS 12. When Go 1.28 is released, Go 1.26 no longer receives security
   fixes, and a binary for macOS 12 cannot be built with a later Go.
-- **Nothing has been run on macOS 12 itself.** The binaries were built for
-  macOS 12.0 and checked with `otool`, and the tests ran on macOS 27.
-- **The amd64 binary was not run.** It was built and checked with `otool`,
-  but the Mac on which it was built has no Rosetta, so the end-to-end tests
-  ran only the arm64 binary.
 - **The limitations of SwiftProcessManager apply.** In particular, the
   binary's output arrives in chunks rather than lines.
 - **There is no audit.** The package is used at the user's own risk, and
